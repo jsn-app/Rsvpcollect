@@ -333,3 +333,12 @@ def main() -> None:
     if cfg["auto_refresh"]:
         @st.fragment(run_every=cfg["refresh_seconds"])
         def _live_panel() -> None:
+            render_dashboard(cfg)
+
+        _live_panel()
+    else:
+        render_dashboard(cfg)
+
+
+if __name__ == "__main__":
+    main()
