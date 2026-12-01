@@ -60,7 +60,7 @@ def fetch_sheet_data(sheet_url_or_id: str, worksheet_name: str) -> pd.DataFrame:
     return load_from_public_url(sheet_url_or_id, tab)
 
 
-DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1zx-K2l09wUr145RrqZC0jKy52JEgJUeNlfmcn0L-TaA/edit?usp=sharing"
+DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1f-uCYGrg4wQA1b15HsADz_mw7mN2cg8ipY8VahK3tjE/edit?usp=sharing"
 
 
 def _get_sheet_config() -> tuple[str, str]:
