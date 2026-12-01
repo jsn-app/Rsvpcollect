@@ -1,25 +1,39 @@
-# 🎈 Blank app template
+# E-Invite RSVP Live Dashboard (AppSheet → Google Sheets → Streamlit)
 
-A simple Streamlit app template for you to modify!
+Automatically visualizes RSVP responses collected from **AppSheet** in **Google Sheets** using a live **Streamlit** dashboard.
 
-[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://blank-app-template.streamlit.app/)
+## Features
+- **Live Auto-Sync**: Refreshes automatically on a configurable interval (15s–300s) plus a manual **Refresh Now** button.
+- **3 Connection Modes**:
+  1. **Sample Demo Data** — Preview the dashboard immediately with no setup.
+  2. **Public Google Sheet Link** — Paste your Google Sheet URL/ID (when shared as *Anyone with the link can view*).
+  3. **Service Account (Private Sheet)** — Securely read private AppSheet Google Sheets without making them public.
+- **Smart Column Mapping**: Auto-detects common AppSheet columns (`Guest Name`, `RSVP Status`, `Party Size`, `Dietary Preference`, `Timestamp`) with manual sidebar overrides.
+- **Interactive Charts & Export**: KPI cards, RSVP status donut chart, dietary/headcount breakdown, cumulative response timeline, searchable guest table, and CSV download.
 
-### How to run it on your own machine
+## Quick Start
 
-Prerequisite: install `uv` if you don't already have it.
-
-```
-$ curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-1. Sync the dependencies
-
+1. **Install dependencies**:
+   ```bash
+   pip install -r requirements.txt
    ```
-   $ uv sync
+
+2. **Run the dashboard**:
+   ```bash
+   streamlit run app.py
    ```
 
-2. Run the app
+## Connecting Your AppSheet Google Sheet
 
-   ```
-   $ uv run streamlit run streamlit_app.py
-   ```
+### Option A: Quick Test (Public Link)
+1. Open your RSVP Google Sheet → **Share** → **General access** → **Anyone with the link (Viewer)**.
+2. In the Streamlit sidebar, select **Public Google Sheet Link** and paste your Sheet URL.
+
+### Option B: Private Sheet (Recommended for Production)
+1. In [Google Cloud Console](https://console.cloud.google.com/), enable the **Google Sheets API** and **Google Drive API**.
+2. Create a **Service Account** and download its JSON key.
+3. Share your RSVP Google Sheet with the Service Account's `client_email` (Viewer access).
+4. Either:
+   - Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and fill in `[google_sheet]` and `[gcp_service_account]`, **or**
+   - Save the downloaded JSON key as `service_account.json` in this project folder.
+5. Select **Service Account (Private Sheet)** in the sidebar.
