@@ -1,31 +1,21 @@
-"""
-Automatic E-Invite RSVP Dashboard (AppSheet -> Google Sheets -> Streamlit)
+"""Automated RSVP Visualization Dashboard (AppSheet -> Google Sheets -> Streamlit)."""
 
-Install dependencies:
-    pip install streamlit pandas plotly streamlit-autorefresh gspread google-auth
-
-Run:
-    streamlit run app.py
-"""
+from __future__ import annotations
 
 from datetime import datetime
-import re
-from urllib.parse import quote
+from typing import Optional
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-try:
-    from streamlit_autorefresh import st_autorefresh
-    HAS_AUTOREFRESH = True
-except ImportError:
-    HAS_AUTOREFRESH = False
+from gsheets_client import (
+    get_sample_rsvp_data,
+    has_service_account_config,
+    load_from_public_url,
+    load_from_service_account,
+)
 
-
-# -----------------------------------------------------------------------------
-# Page Setup & Styling
-# -----------------------------------------------------------------------------
 st.set_page_config(
     page_title="E-Invite RSVP Dashboard",
     page_icon="💌",
@@ -33,490 +23,313 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-st.markdown(
-    """
-    <style>
-    div[data-testid="stMetric"] {
-        background-color: rgba(128, 128, 128, 0.08);
-        border: 1px solid rgba(128, 128, 128, 0.18);
-        padding: 14px 18px;
-        border-radius: 12px;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
 
-
-# -----------------------------------------------------------------------------
-# Google Sheets & Data Helpers
-# -----------------------------------------------------------------------------
-def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
-    if df.empty:
-        return df
-    df = df.copy()
-    df.columns = [str(c).strip() for c in df.columns]
-    df = df.dropna(how="all")
-    unnamed_empty = [
-        c for c in df.columns if c.startswith("Unnamed:") and df[c].isna().all()
-    ]
-    if unnamed_empty:
-        df = df.drop(columns=unnamed_empty)
-    return df.reset_index(drop=True)
-
-
-def build_public_csv_url(sheet_url: str, worksheet_name: str = "") -> str:
-    if "output=csv" in sheet_url or "format=csv" in sheet_url:
-        return sheet_url
-
-    id_match = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", sheet_url)
-    sheet_id = id_match.group(1) if id_match else None
-    if not sheet_id:
-        raise ValueError(
-            "Invalid Google Sheet URL. Expected format: "
-            "https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID/edit"
-        )
-
-    gid_match = re.search(r"[?&#]gid=([0-9]+)", sheet_url)
-    gid = gid_match.group(1) if gid_match else None
-
-    if worksheet_name.strip():
-        return (
-            f"https://docs.google.com/spreadsheets/d/{sheet_id}"
-            f"/gviz/tq?tqx=out:csv&sheet={quote(worksheet_name.strip())}"
-        )
-    if gid:
-        return f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
-    return f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
-
-
-def load_public_sheet(sheet_url: str, worksheet_name: str = "") -> pd.DataFrame:
-    csv_url = build_public_csv_url(sheet_url, worksheet_name)
-    return clean_dataframe(pd.read_csv(csv_url))
-
-
-def load_private_sheet(sheet_url_or_id: str, worksheet_name: str = "") -> pd.DataFrame:
-    import gspread
-    from google.oauth2.service_account import Credentials
-
-    if "gcp_service_account" not in st.secrets:
-        raise KeyError("Missing [gcp_service_account] section in .streamlit/secrets.toml.")
-
-    scopes = [
-        "https://www.googleapis.com/auth/spreadsheets.readonly",
-        "https://www.googleapis.com/auth/drive.readonly",
-    ]
-    creds = Credentials.from_service_account_info(
-        dict(st.secrets["gcp_service_account"]), scopes=scopes
-    )
-    client = gspread.authorize(creds)
-
-    spreadsheet = (
-        client.open_by_url(sheet_url_or_id)
-        if sheet_url_or_id.startswith("http")
-        else client.open_by_key(sheet_url_or_id)
-    )
-    worksheet = (
-        spreadsheet.worksheet(worksheet_name.strip())
-        if worksheet_name.strip()
-        else spreadsheet.sheet1
-    )
-    return clean_dataframe(pd.DataFrame(worksheet.get_all_records()))
-
-
-def load_demo_data() -> pd.DataFrame:
-    rows = [
-        ("2026-11-01 09:15:00", "Aarav Perera", "Yes", 2, "Vegetarian", "Bride Side", "Ceremony & Reception", "Can't wait!"),
-        ("2026-11-01 11:30:00", "Nethmi Silva", "Yes", 3, "Non-Veg", "Groom Side", "Ceremony & Reception", "Congrats!"),
-        ("2026-11-02 14:10:00", "Kasun Fernando", "No", 0, "None", "Groom Side", "None", "Out of country."),
-        ("2026-11-03 18:45:00", "Dilini Jayawardena", "Yes", 1, "Vegan", "Bride Side", "Ceremony Only", "So happy for you!"),
-        ("2026-11-04 08:20:00", "Roshan Mendis", "Maybe", 2, "Non-Veg", "Friends", "Reception Only", "Will confirm soon."),
-        ("2026-11-05 16:05:00", "Sajini Wijesinghe", "Yes", 4, "Vegetarian", "Bride Side", "Ceremony & Reception", "Bringing the kids!"),
-        ("2026-11-06 10:50:00", "Tharindu Bandara", "Yes", 2, "Non-Veg", "Friends", "Ceremony & Reception", "Count us in!"),
-        ("2026-11-07 19:12:00", "Malsha De Alwis", "Yes", 1, "Halal", "Colleagues", "Reception Only", "See you there!"),
-        ("2026-11-08 12:40:00", "Chathura Gunawardena", "No", 0, "None", "Colleagues", "None", "Best wishes!"),
-        ("2026-11-09 20:05:00", "Ishara Ranasinghe", "Yes", 3, "Vegetarian", "Groom Side", "Ceremony & Reception", "Excited!"),
-    ]
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "Timestamp",
-            "Guest Name",
-            "RSVP Status",
-            "Number of Guests",
-            "Meal Preference",
-            "Group",
-            "Events Attending",
-            "Message",
-        ],
-    )
-
-
-def guess_column(columns: list[str], keywords: list[str], allow_none: bool = True):
-    lower_map = {c.lower(): c for c in columns}
+def _auto_detect_column(columns: list[str], keywords: tuple[str, ...]) -> Optional[str]:
+    """Find the first column whose lowercase name contains any keyword."""
+    lower_map = {col.lower(): col for col in columns}
     for kw in keywords:
-        for col_lower, col_orig in lower_map.items():
+        for col_lower, original in lower_map.items():
             if kw in col_lower:
-                return col_orig
-    return None if allow_none else (columns[0] if columns else None)
+                return original
+    return None
 
 
-def normalize_rsvp_status(series: pd.Series) -> pd.Series:
-    def _classify(val):
-        text = str(val).strip().lower()
-        if text in {"", "nan", "none"}:
-            return "Pending / Unknown"
-        if any(k in text for k in ["yes", "attend", "accept", "confirm", "coming", "going", "true", "1"]):
-            return "Attending"
-        if any(k in text for k in ["no", "declin", "not", "can't", "cannot", "sorry", "false", "0"]):
-            return "Declined"
-        if any(k in text for k in ["maybe", "unsure", "tentative", "pending"]):
-            return "Maybe / Pending"
-        return str(val).strip().title()
-
-    return series.apply(_classify)
+def _normalize_status(val: object) -> str:
+    """Normalize common AppSheet RSVP status values into Attending / Declined / Maybe / Other."""
+    if pd.isna(val):
+        return "Pending"
+    text = str(val).strip().lower()
+    if any(k in text for k in ("yes", "attend", "going", "accept", "confirm")):
+        return "Attending"
+    if any(k in text for k in ("no", "declin", "can't", "cannot", "regret", "unable")):
+        return "Declined"
+    if any(k in text for k in ("maybe", "tentative", "unsure", "pending")):
+        return "Maybe"
+    return str(val).strip().title() or "Pending"
 
 
-@st.cache_data(show_spinner="Syncing latest RSVP data from Google Sheets...")
-def fetch_rsvp_data(mode: str, sheet_url: str, worksheet_name: str, refresh_tick: int):
-    _ = refresh_tick
-    if mode == "Demo Data (Preview)":
-        df = load_demo_data()
-    elif mode == "Public Google Sheet URL":
-        df = load_public_sheet(sheet_url, worksheet_name)
+@st.cache_data(ttl=60, show_spinner=False)
+def fetch_sheet_data(
+    mode: str,
+    sheet_url_or_id: str,
+    worksheet_name: str,
+    _cache_buster: int = 0,
+) -> tuple[pd.DataFrame, str]:
+    """Fetch RSVP data from the selected source and return (DataFrame, timestamp_str)."""
+    del _cache_buster  # used solely to force cache invalidation on manual refresh
+    tab = worksheet_name.strip() or None
+    if mode == "Service Account (Private Sheet)":
+        df = load_from_service_account(sheet_url_or_id, tab)
+    elif mode == "Public Google Sheet Link":
+        df = load_from_public_url(sheet_url_or_id, tab)
     else:
-        df = load_private_sheet(sheet_url, worksheet_name)
-    return df, datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        df = get_sample_rsvp_data()
+
+    fetched_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return df, fetched_at
 
 
-# -----------------------------------------------------------------------------
-# Sidebar: Data Source & Auto-Refresh
-# -----------------------------------------------------------------------------
-st.sidebar.title("💌 RSVP Sync Settings")
+def _get_default_sheet_from_secrets() -> tuple[str, str]:
+    """Read default sheet_url and worksheet_name from st.secrets if present."""
+    try:
+        gs_cfg = st.secrets.get("google_sheet", {})
+        return str(gs_cfg.get("sheet_url", "")), str(gs_cfg.get("worksheet_name", ""))
+    except Exception:
+        return "", ""
 
-default_url = ""
-default_worksheet = ""
-try:
-    default_url = st.secrets.get("google_sheet", {}).get("url", "")
-    default_worksheet = st.secrets.get("google_sheet", {}).get("worksheet", "")
-except Exception:
-    pass
 
-connection_mode = st.sidebar.radio(
-    "Data Source",
-    options=[
-        "Demo Data (Preview)",
-        "Public Google Sheet URL",
-        "Private Google Sheet (Service Account)",
-    ],
-    index=1 if default_url else 0,
-)
+def render_sidebar() -> dict:
+    """Render sidebar controls for data source, auto-refresh, and column mapping."""
+    default_url, default_tab = _get_default_sheet_from_secrets()
+    sa_available = has_service_account_config()
 
-sheet_url = ""
-worksheet_name = ""
-if connection_mode != "Demo Data (Preview)":
-    sheet_url = st.sidebar.text_input(
-        "Google Sheet URL (or Sheet ID)",
-        value=default_url,
-        placeholder="https://docs.google.com/spreadsheets/d/.../edit",
+    st.sidebar.title("💌 RSVP Sync Settings")
+
+    modes = ["Sample Demo Data", "Public Google Sheet Link", "Service Account (Private Sheet)"]
+    default_idx = 2 if (sa_available and default_url) else (1 if default_url else 0)
+    mode = st.sidebar.radio("Data Source", modes, index=default_idx)
+
+    sheet_url = ""
+    worksheet_name = ""
+    if mode != "Sample Demo Data":
+        sheet_url = st.sidebar.text_input(
+            "Google Sheet URL or ID",
+            value=default_url,
+            placeholder="https://docs.google.com/spreadsheets/d/...",
+            help="Paste the full Google Sheet URL or just the Sheet ID.",
+        )
+        worksheet_name = st.sidebar.text_input(
+            "Worksheet / Tab Name (optional)",
+            value=default_tab,
+            placeholder="e.g. RSVPs or Form Responses 1",
+            help="Leave blank to load the first sheet tab.",
+        )
+
+    if mode == "Service Account (Private Sheet)" and not sa_available:
+        st.sidebar.warning(
+            "No Service Account credentials detected. Add `[gcp_service_account]` to "
+            "`.streamlit/secrets.toml` or place `service_account.json` in the project folder."
+        )
+
+    st.sidebar.divider()
+    auto_refresh = st.sidebar.toggle("Auto-refresh", value=True)
+    refresh_seconds = st.sidebar.select_slider(
+        "Refresh interval (seconds)",
+        options=[15, 30, 60, 120, 300],
+        value=60,
+        disabled=not auto_refresh,
     )
-    worksheet_name = st.sidebar.text_input(
-        "Worksheet / Tab Name (optional)",
-        value=default_worksheet,
-        placeholder="e.g., RSVP_Responses",
-    )
 
-st.sidebar.divider()
-st.sidebar.subheader("🔄 Auto-Refresh")
+    if "refresh_counter" not in st.session_state:
+        st.session_state.refresh_counter = 0
 
-refresh_seconds = st.sidebar.selectbox(
-    "Refresh interval",
-    options=[0, 30, 60, 120, 300],
-    index=2,
-    format_func=lambda s: "Manual only" if s == 0 else f"Every {s} seconds",
-)
+    if st.sidebar.button("🔄 Refresh Now", use_container_width=True):
+        st.session_state.refresh_counter += 1
 
-refresh_tick = 0
-if refresh_seconds > 0:
-    if HAS_AUTOREFRESH:
-        refresh_tick = st_autorefresh(interval=refresh_seconds * 1000, key="rsvp_poll")
+    return {
+        "mode": mode,
+        "sheet_url": sheet_url,
+        "worksheet_name": worksheet_name,
+        "auto_refresh": auto_refresh,
+        "refresh_seconds": refresh_seconds,
+    }
+
+
+def render_dashboard(cfg: dict) -> None:
+    """Load data and render all KPIs, charts, and guest tables."""
+    mode = cfg["mode"]
+    sheet_url = cfg["sheet_url"]
+    worksheet_name = cfg["worksheet_name"]
+
+    if mode != "Sample Demo Data" and not sheet_url.strip():
+        st.info("👈 Paste your Google Sheet URL or ID in the sidebar to connect your AppSheet RSVP data.")
+        return
+
+    try:
+        df, fetched_at = fetch_sheet_data(
+            mode,
+            sheet_url,
+            worksheet_name,
+            _cache_buster=st.session_state.refresh_counter,
+        )
+    except Exception as exc:
+        st.error(f"Could not load Google Sheet: {exc}")
+        st.caption(
+            "Tip: For a private sheet, share it with your Service Account email. "
+            "For a quick test, set sharing to 'Anyone with the link can view' and use Public Google Sheet Link."
+        )
+        return
+
+    if df.empty:
+        st.warning("The connected worksheet is currently empty. Waiting for RSVP responses...")
+        return
+
+    st.caption(f"Source: **{mode}** · Last synced: `{fetched_at}` · Rows: **{len(df)}**")
+
+    # --- Column mapping (auto-detected with sidebar overrides) ---
+    cols = list(df.columns)
+    none_opt = "(None)"
+    col_options = [none_opt] + cols
+
+    def _pick(label: str, keywords: tuple[str, ...]) -> Optional[str]:
+        detected = _auto_detect_column(cols, keywords)
+        idx = col_options.index(detected) if detected in col_options else 0
+        choice = st.sidebar.selectbox(label, col_options, index=idx)
+        return None if choice == none_opt else choice
+
+    with st.sidebar.expander("Column Mapping (AppSheet)", expanded=False):
+        name_col = _pick("Guest Name column", ("name", "guest", "full"))
+        status_col = _pick("RSVP Status column", ("rsvp", "status", "attend", "response", "going"))
+        count_col = _pick("Party Size / Guests column", ("party", "count", "guests", "headcount", "plus", "people"))
+        diet_col = _pick("Dietary / Meal column", ("diet", "meal", "food", "allerg", "preference"))
+        time_col = _pick("Timestamp column", ("time", "date", "created", "submit"))
+
+    work_df = df.copy()
+    if status_col:
+        work_df["_status"] = work_df[status_col].apply(_normalize_status)
     else:
-        st.sidebar.caption("Install `streamlit-autorefresh` for automatic polling.")
+        work_df["_status"] = "Attending"
 
-if st.sidebar.button("🔄 Refresh Now", use_container_width=True):
-    st.cache_data.clear()
-    st.rerun()
+    if count_col:
+        work_df["_headcount"] = pd.to_numeric(work_df[count_col], errors="coerce").fillna(0).astype(int)
+    else:
+        work_df["_headcount"] = (work_df["_status"] == "Attending").astype(int)
 
+    # --- KPI Row ---
+    total_responses = len(work_df)
+    attending_df = work_df[work_df["_status"] == "Attending"]
+    declined_df = work_df[work_df["_status"] == "Declined"]
+    maybe_df = work_df[work_df["_status"] == "Maybe"]
+    total_headcount = int(attending_df["_headcount"].sum())
 
-# -----------------------------------------------------------------------------
-# Main Header & Data Load
-# -----------------------------------------------------------------------------
-st.title("💌 E-Invite RSVP Live Dashboard")
-st.caption("AppSheet → Google Sheets → Streamlit")
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Total Responses", total_responses)
+    k2.metric("Attending (RSVPs)", len(attending_df))
+    k3.metric("Confirmed Headcount", total_headcount)
+    k4.metric("Maybe / Pending", len(maybe_df))
+    k5.metric("Declined", len(declined_df))
 
-if connection_mode != "Demo Data (Preview)" and not sheet_url.strip():
-    st.info(
-        "Paste your **Google Sheet URL** in the sidebar to load live AppSheet RSVPs, "
-        "or select **Demo Data (Preview)** to explore the layout."
+    st.divider()
+
+    # --- Charts Row ---
+    c1, c2 = st.columns(2)
+
+    with c1:
+        status_counts = work_df["_status"].value_counts().reset_index()
+        status_counts.columns = ["Status", "Responses"]
+        fig_status = px.pie(
+            status_counts,
+            names="Status",
+            values="Responses",
+            hole=0.45,
+            title="RSVP Status Breakdown",
+            color="Status",
+            color_discrete_map={
+                "Attending": "#2ecc71",
+                "Declined": "#e74c3c",
+                "Maybe": "#f39c12",
+                "Pending": "#95a5a6",
+            },
+        )
+        fig_status.update_traces(textposition="inside", textinfo="percent+value")
+        st.plotly_chart(fig_status, use_container_width=True)
+
+    with c2:
+        if diet_col:
+            diet_df = attending_df[diet_col].fillna("Unspecified").astype(str).str.strip()
+            diet_counts = diet_df.replace("", "Unspecified").value_counts().reset_index()
+            diet_counts.columns = ["Preference", "Guests"]
+            fig_diet = px.bar(
+                diet_counts,
+                x="Preference",
+                y="Guests",
+                title="Dietary / Meal Preferences (Attending)",
+                color="Preference",
+                text_auto=True,
+            )
+            fig_diet.update_layout(showlegend=False)
+            st.plotly_chart(fig_diet, use_container_width=True)
+        else:
+            headcount_by_status = work_df.groupby("_status", as_index=False)["_headcount"].sum()
+            headcount_by_status.columns = ["Status", "Headcount"]
+            fig_hc = px.bar(
+                headcount_by_status,
+                x="Status",
+                y="Headcount",
+                title="Headcount by RSVP Status",
+                color="Status",
+                text_auto=True,
+            )
+            fig_hc.update_layout(showlegend=False)
+            st.plotly_chart(fig_hc, use_container_width=True)
+
+    # --- Timeline Chart ---
+    if time_col:
+        parsed_times = pd.to_datetime(work_df[time_col], errors="coerce")
+        if parsed_times.notna().any():
+            timeline_df = work_df.loc[parsed_times.notna()].copy()
+            timeline_df["_date"] = parsed_times.loc[parsed_times.notna()].dt.date
+            daily = (
+                timeline_df.groupby("_date", as_index=False)
+                .agg(Responses=("_status", "count"), Headcount=("_headcount", "sum"))
+                .sort_values("_date")
+            )
+            daily["Cumulative Responses"] = daily["Responses"].cumsum()
+            fig_time = px.area(
+                daily,
+                x="_date",
+                y="Cumulative Responses",
+                markers=True,
+                title="Cumulative RSVP Responses Over Time",
+                labels={"_date": "Date"},
+            )
+            st.plotly_chart(fig_time, use_container_width=True)
+
+    st.divider()
+
+    # --- Guest Explorer & Export ---
+    st.subheader("Guest List")
+    f1, f2 = st.columns([2, 1])
+    search_query = f1.text_input("Search guests", placeholder="Filter by name, email, message...")
+    status_filter = f2.multiselect(
+        "Filter by RSVP Status",
+        options=sorted(work_df["_status"].unique().tolist()),
+        default=sorted(work_df["_status"].unique().tolist()),
     )
-    st.stop()
 
-try:
-    df, last_synced = fetch_rsvp_data(
-        connection_mode, sheet_url.strip(), worksheet_name.strip(), refresh_tick
-    )
-except Exception as e:
-    st.error(f"Could not load Google Sheet: {e}")
-    st.markdown(
-        """
-        **Quick fixes:**
-        - **Public URL mode:** In Google Sheets, set **Share → General Access → Anyone with the link (Viewer)**.
-        - **Private mode:** Share the sheet with your Service Account `client_email`.
-        - Check that the **Worksheet / Tab Name** matches your tab exactly (or leave it blank).
-        """
-    )
-    st.stop()
-
-if df.empty:
-    st.warning("Connected to your Google Sheet, but no RSVP rows were found yet.")
-    st.stop()
-
-st.sidebar.caption(f"Last synced: **{last_synced}**")
-
-
-# -----------------------------------------------------------------------------
-# Sidebar: Column Mapping
-# -----------------------------------------------------------------------------
-columns = list(df.columns)
-none_option = ["(None)"] + columns
-
-with st.sidebar.expander("⚙️ Column Mapping", expanded=False):
-    def _pick(label: str, keywords: list[str], required: bool = False):
-        guess = guess_column(columns, keywords, allow_none=not required)
-        if required:
-            idx = columns.index(guess) if guess in columns else 0
-            return st.selectbox(label, columns, index=idx)
-        idx = none_option.index(guess) if guess in none_option else 0
-        choice = st.selectbox(label, none_option, index=idx)
-        return None if choice == "(None)" else choice
-
-    name_col = _pick("Guest Name", ["name", "guest", "full name", "attendee"], required=True)
-    status_col = _pick("RSVP Status", ["rsvp", "status", "attend", "response", "coming"])
-    guests_col = _pick("Guest Count", ["count", "headcount", "people", "pax", "number", "guests", "adult"])
-    if guests_col == name_col:
-        guests_col = None
-    meal_col = _pick("Meal / Dietary", ["meal", "diet", "food", "veg"])
-    group_col = _pick("Side / Group", ["group", "side", "family", "category", "relation"])
-    event_col = _pick("Event / Function", ["event", "function", "session", "ceremony"])
-    time_col = _pick("Timestamp / Date", ["timestamp", "date", "time", "submitted", "created"])
-    note_col = _pick("Message / Notes", ["message", "wish", "note", "comment"])
-
-
-# -----------------------------------------------------------------------------
-# Derived Columns & Filters
-# -----------------------------------------------------------------------------
-work_df = df.copy()
-work_df["_Status"] = (
-    normalize_rsvp_status(work_df[status_col]) if status_col else "Attending"
-)
-
-if guests_col:
-    work_df["_Headcount"] = pd.to_numeric(work_df[guests_col], errors="coerce").fillna(0)
-    work_df.loc[(work_df["_Status"] == "Attending") & (work_df["_Headcount"] == 0), "_Headcount"] = 1
-    work_df.loc[work_df["_Status"] == "Declined", "_Headcount"] = 0
-else:
-    work_df["_Headcount"] = (work_df["_Status"] == "Attending").astype(int)
-
-if time_col:
-    work_df["_Timestamp"] = pd.to_datetime(work_df[time_col], errors="coerce")
-
-f1, f2, f3 = st.columns(3)
-filtered_df = work_df.copy()
-
-with f1:
-    statuses = sorted(work_df["_Status"].unique().tolist())
-    chosen_statuses = st.multiselect("Filter by RSVP Status", statuses, default=statuses)
-    filtered_df = filtered_df[filtered_df["_Status"].isin(chosen_statuses)]
-
-if group_col:
-    with f2:
-        groups = sorted(work_df[group_col].dropna().astype(str).unique().tolist())
-        chosen_groups = st.multiselect(f"Filter by {group_col}", groups, default=groups)
-        filtered_df = filtered_df[filtered_df[group_col].astype(str).isin(chosen_groups)]
-
-with f3:
-    query = st.text_input("Search Guest", placeholder="Name, meal, message...")
-    if query.strip():
-        mask = filtered_df.astype(str).apply(
-            lambda col: col.str.contains(query.strip(), case=False, na=False)
-        ).any(axis=1)
+    filtered_df = work_df[work_df["_status"].isin(status_filter)]
+    if search_query.strip():
+        q = search_query.strip().lower()
+        mask = filtered_df.astype(str).apply(lambda col: col.str.lower().str.contains(q, na=False)).any(axis=1)
         filtered_df = filtered_df[mask]
 
+    display_df = filtered_df.drop(columns=["_status", "_headcount"], errors="ignore")
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
 
-# -----------------------------------------------------------------------------
-# KPI Cards
-# -----------------------------------------------------------------------------
-total_responses = len(filtered_df)
-attending_count = int((filtered_df["_Status"] == "Attending").sum())
-declined_count = int((filtered_df["_Status"] == "Declined").sum())
-maybe_count = int((filtered_df["_Status"] == "Maybe / Pending").sum())
-total_headcount = int(filtered_df.loc[filtered_df["_Status"] == "Attending", "_Headcount"].sum())
-yes_rate = (attending_count / total_responses * 100) if total_responses else 0.0
-
-k1, k2, k3, k4, k5 = st.columns(5)
-k1.metric("Total Responses", total_responses)
-k2.metric("Confirmed Attending", attending_count, f"{yes_rate:.0f}% yes")
-k3.metric("Total Headcount", total_headcount)
-k4.metric("Declined", declined_count)
-k5.metric("Maybe / Pending", maybe_count)
-
-st.divider()
-
-
-# -----------------------------------------------------------------------------
-# Charts Row 1
-# -----------------------------------------------------------------------------
-color_map = {
-    "Attending": "#2E9F6E",
-    "Declined": "#D9534F",
-    "Maybe / Pending": "#E6A23C",
-    "Pending / Unknown": "#8C98A4",
-}
-
-c1, c2 = st.columns(2)
-attending_df = filtered_df[filtered_df["_Status"] == "Attending"]
-
-with c1:
-    st.subheader("RSVP Status Breakdown")
-    status_df = filtered_df["_Status"].value_counts().reset_index()
-    status_df.columns = ["Status", "Responses"]
-    fig_status = px.pie(
-        status_df,
-        names="Status",
-        values="Responses",
-        hole=0.5,
-        color="Status",
-        color_discrete_map=color_map,
+    csv_bytes = display_df.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="⬇️ Download Filtered RSVPs (CSV)",
+        data=csv_bytes,
+        file_name="rsvp_filtered.csv",
+        mime="text/csv",
     )
-    fig_status.update_traces(textposition="inside", textinfo="percent+value")
-    fig_status.update_layout(margin=dict(t=20, b=20, l=10, r=10))
-    st.plotly_chart(fig_status, use_container_width=True)
 
-with c2:
-    if group_col:
-        st.subheader(f"Confirmed Headcount by {group_col}")
-        if not attending_df.empty:
-            grp_df = (
-                attending_df.groupby(group_col, dropna=False)["_Headcount"]
-                .sum()
-                .reset_index()
-                .sort_values("_Headcount", ascending=False)
-            )
-            grp_df.columns = [group_col, "Guests"]
-            fig_grp = px.bar(grp_df, x=group_col, y="Guests", text_auto=True, color=group_col)
-            fig_grp.update_layout(showlegend=False, margin=dict(t=20, b=20, l=10, r=10))
-            st.plotly_chart(fig_grp, use_container_width=True)
-        else:
-            st.info("No confirmed attendees in the current filter.")
-    elif event_col:
-        st.subheader(f"Headcount by {event_col}")
-        evt_df = (
-            attending_df.groupby(event_col, dropna=False)["_Headcount"]
-            .sum()
-            .reset_index()
-            .sort_values("_Headcount", ascending=False)
-        )
-        evt_df.columns = [event_col, "Guests"]
-        fig_evt = px.bar(evt_df, x=event_col, y="Guests", text_auto=True)
-        fig_evt.update_layout(margin=dict(t=20, b=20, l=10, r=10))
-        st.plotly_chart(fig_evt, use_container_width=True)
+
+def main() -> None:
+    st.title("💌 E-Invite RSVP Live Dashboard")
+    st.markdown("Automatically synced from **AppSheet → Google Sheets → Streamlit**.")
+
+    cfg = render_sidebar()
+
+    if cfg["auto_refresh"]:
+        @st.fragment(run_every=cfg["refresh_seconds"])
+        def _live_panel() -> None:
+            render_dashboard(cfg)
+
+        _live_panel()
     else:
-        st.subheader("Party Size Distribution")
-        fig_hist = px.histogram(attending_df, x="_Headcount", nbins=10, labels={"_Headcount": "Guests"})
-        fig_hist.update_layout(margin=dict(t=20, b=20, l=10, r=10))
-        st.plotly_chart(fig_hist, use_container_width=True)
+        render_dashboard(cfg)
 
 
-# -----------------------------------------------------------------------------
-# Charts Row 2
-# -----------------------------------------------------------------------------
-c3, c4 = st.columns(2)
-
-if meal_col:
-    with c3:
-        st.subheader(f"Catering Breakdown ({meal_col})")
-        if not attending_df.empty:
-            meal_df = (
-                attending_df.groupby(meal_col, dropna=False)["_Headcount"]
-                .sum()
-                .reset_index()
-                .sort_values("_Headcount", ascending=True)
-            )
-            meal_df.columns = [meal_col, "Total Guests"]
-            fig_meal = px.bar(
-                meal_df,
-                x="Total Guests",
-                y=meal_col,
-                orientation="h",
-                text_auto=True,
-                color="Total Guests",
-                color_continuous_scale="Teal",
-            )
-            fig_meal.update_layout(coloraxis_showscale=False, margin=dict(t=20, b=20, l=10, r=10))
-            st.plotly_chart(fig_meal, use_container_width=True)
-        else:
-            st.info("No confirmed attendees to summarize meals.")
-
-if time_col and filtered_df["_Timestamp"].notna().any():
-    with (c4 if meal_col else c3):
-        st.subheader("Cumulative RSVPs Over Time")
-        time_df = (
-            filtered_df.dropna(subset=["_Timestamp"])
-            .assign(Date=lambda d: d["_Timestamp"].dt.date)
-            .groupby("Date")
-            .size()
-            .reset_index(name="Daily Responses")
-            .sort_values("Date")
-        )
-        time_df["Cumulative Responses"] = time_df["Daily Responses"].cumsum()
-        fig_time = px.area(time_df, x="Date", y="Cumulative Responses", markers=True)
-        fig_time.update_layout(margin=dict(t=20, b=20, l=10, r=10))
-        st.plotly_chart(fig_time, use_container_width=True)
-
-if event_col and group_col and not attending_df.empty:
-    st.subheader(f"Attendance by {event_col}")
-    evt_df = (
-        attending_df.groupby(event_col, dropna=False)["_Headcount"]
-        .sum()
-        .reset_index()
-        .sort_values("_Headcount", ascending=False)
-    )
-    evt_df.columns = [event_col, "Guests"]
-    fig_evt = px.bar(evt_df, x=event_col, y="Guests", text_auto=True, color=event_col)
-    fig_evt.update_layout(showlegend=False, margin=dict(t=20, b=20, l=10, r=10))
-    st.plotly_chart(fig_evt, use_container_width=True)
-
-
-# -----------------------------------------------------------------------------
-# Guest List Table, CSV Export & Wishes Wall
-# -----------------------------------------------------------------------------
-st.divider()
-st.subheader("📋 Guest List & Responses")
-
-display_cols = [c for c in columns if c in filtered_df.columns]
-st.dataframe(filtered_df[display_cols], use_container_width=True, hide_index=True)
-
-st.download_button(
-    label="⬇️ Download Filtered Guest List (CSV)",
-    data=filtered_df[display_cols].to_csv(index=False).encode("utf-8"),
-    file_name=f"rsvp_guest_list_{datetime.now().strftime('%Y%m%d')}.csv",
-    mime="text/csv",
-)
-
-if note_col:
-    notes_df = filtered_df[[name_col, note_col]].dropna()
-    notes_df = notes_df[notes_df[note_col].astype(str).str.strip() != ""]
-    if not notes_df.empty:
-        with st.expander(f"💬 Guest Wishes & Messages ({len(notes_df)})", expanded=False):
-            for _, row in notes_df.iterrows():
-                st.markdown(f"**{row[name_col]}**: {row[note_col]}")
+if __name__ == "__main__":
+    main()
