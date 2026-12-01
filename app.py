@@ -171,8 +171,6 @@ def render_dashboard(cfg: dict) -> None:
         st.warning("The connected worksheet is currently empty. Waiting for RSVP responses...")
         return
 
-    st.caption(f"Source: **{mode}** · Last synced: `{fetched_at}` · Rows: **{len(df)}**")
-
     # --- Column mapping (auto-detected with sidebar overrides) ---
     cols = list(df.columns)
     none_opt = "(None)"
