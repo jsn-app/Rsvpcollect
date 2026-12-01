@@ -10,7 +10,6 @@ import plotly.express as px
 import streamlit as st
 
 from gsheets_client import (
-    get_sample_rsvp_data,
     has_service_account_config,
     load_from_public_url,
     load_from_service_account,
@@ -20,7 +19,7 @@ st.set_page_config(
     page_title="RSVP Dashboard",
     page_icon="💌",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 
@@ -53,31 +52,19 @@ def _normalize_attending(val: object) -> str:
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def fetch_sheet_data(
-    mode: str,
-    sheet_url_or_id: str,
-    worksheet_name: str,
-    _cache_buster: int = 0,
-) -> tuple[pd.DataFrame, str]:
-    """Fetch RSVP data from the selected source and return (DataFrame, timestamp_str)."""
-    del _cache_buster  # used solely to force cache invalidation on manual refresh
+def fetch_sheet_data(sheet_url_or_id: str, worksheet_name: str) -> pd.DataFrame:
+    """Fetch RSVP data from the connected Google Sheet."""
     tab = worksheet_name.strip() or None
-    if mode == "Service Account (Private Sheet)":
-        df = load_from_service_account(sheet_url_or_id, tab)
-    elif mode == "Public Google Sheet Link":
-        df = load_from_public_url(sheet_url_or_id, tab)
-    else:
-        df = get_sample_rsvp_data()
-
-    fetched_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    return df, fetched_at
+    if has_service_account_config():
+        return load_from_service_account(sheet_url_or_id, tab)
+    return load_from_public_url(sheet_url_or_id, tab)
 
 
 DEFAULT_SHEET_URL = "https://docs.google.com/spreadsheets/d/1zx-K2l09wUr145RrqZC0jKy52JEgJUeNlfmcn0L-TaA/edit?usp=sharing"
 
 
-def _get_default_sheet_from_secrets() -> tuple[str, str]:
-    """Read default sheet_url and worksheet_name from st.secrets if present."""
+def _get_sheet_config() -> tuple[str, str]:
+    """Read sheet_url and worksheet_name from st.secrets or fallback to DEFAULT_SHEET_URL."""
     try:
         gs_cfg = st.secrets.get("google_sheet", {})
         return str(gs_cfg.get("sheet_url", DEFAULT_SHEET_URL)), str(gs_cfg.get("worksheet_name", ""))
@@ -85,111 +72,27 @@ def _get_default_sheet_from_secrets() -> tuple[str, str]:
         return DEFAULT_SHEET_URL, ""
 
 
-def render_sidebar() -> dict:
-    """Render sidebar controls for data source, auto-refresh, and column mapping."""
-    default_url, default_tab = _get_default_sheet_from_secrets()
-    sa_available = has_service_account_config()
-
-    st.sidebar.title("💌 RSVP Sync Settings")
-
-    modes = ["Sample Demo Data", "Public Google Sheet Link", "Service Account (Private Sheet)"]
-    default_idx = 2 if (sa_available and default_url) else (1 if default_url else 0)
-    mode = st.sidebar.radio("Data Source", modes, index=default_idx)
-
-    sheet_url = ""
-    worksheet_name = ""
-    if mode != "Sample Demo Data":
-        sheet_url = st.sidebar.text_input(
-            "Google Sheet URL or ID",
-            value=default_url,
-            placeholder="https://docs.google.com/spreadsheets/d/...",
-            help="Paste the full Google Sheet URL or just the Sheet ID.",
-        )
-        worksheet_name = st.sidebar.text_input(
-            "Worksheet / Tab Name (optional)",
-            value=default_tab,
-            placeholder="e.g. RSVPs or Form Responses 1",
-            help="Leave blank to load the first sheet tab.",
-        )
-
-    if mode == "Service Account (Private Sheet)" and not sa_available:
-        st.sidebar.warning(
-            "No Service Account credentials detected. Add `[gcp_service_account]` to "
-            "`.streamlit/secrets.toml` or place `service_account.json` in the project folder."
-        )
-
-    st.sidebar.divider()
-    auto_refresh = st.sidebar.toggle("Auto-refresh", value=True)
-    refresh_seconds = st.sidebar.select_slider(
-        "Refresh interval (seconds)",
-        options=[15, 30, 60, 120, 300],
-        value=60,
-        disabled=not auto_refresh,
-    )
-
-    if "refresh_counter" not in st.session_state:
-        st.session_state.refresh_counter = 0
-
-    if st.sidebar.button("🔄 Refresh Now", use_container_width=True):
-        st.session_state.refresh_counter += 1
-
-    return {
-        "mode": mode,
-        "sheet_url": sheet_url,
-        "worksheet_name": worksheet_name,
-        "auto_refresh": auto_refresh,
-        "refresh_seconds": refresh_seconds,
-    }
-
-
-def render_dashboard(cfg: dict) -> None:
-    """Load data and render all KPIs, charts, and guest tables."""
-    mode = cfg["mode"]
-    sheet_url = cfg["sheet_url"]
-    worksheet_name = cfg["worksheet_name"]
-
-    if mode != "Sample Demo Data" and not sheet_url.strip():
-        st.info("👈 Paste your Google Sheet URL or ID in the sidebar to connect your AppSheet RSVP data.")
-        return
+def render_dashboard() -> None:
+    """Load connected Google Sheet data and render Guest List, KPIs, and charts."""
+    sheet_url, worksheet_name = _get_sheet_config()
 
     try:
-        df, fetched_at = fetch_sheet_data(
-            mode,
-            sheet_url,
-            worksheet_name,
-            _cache_buster=st.session_state.refresh_counter,
-        )
+        df = fetch_sheet_data(sheet_url, worksheet_name)
     except Exception as exc:
         st.error(f"Could not load Google Sheet: {exc}")
-        st.caption(
-            "Tip: For a private sheet, share it with your Service Account email. "
-            "For a quick test, set sharing to 'Anyone with the link can view' and use Public Google Sheet Link."
-        )
         return
 
     if df.empty:
         st.warning("The connected worksheet is currently empty. Waiting for RSVP responses...")
         return
 
-    # --- Column mapping (auto-detected with sidebar overrides) ---
     cols = list(df.columns)
-    none_opt = "(None)"
-    col_options = [none_opt] + cols
-
-    def _pick(label: str, keywords: tuple[str, ...], exclude: Optional[set[str]] = None) -> Optional[str]:
-        candidates = [c for c in cols if not exclude or c not in exclude]
-        detected = _auto_detect_column(candidates, keywords)
-        idx = col_options.index(detected) if detected in col_options else 0
-        choice = st.sidebar.selectbox(label, col_options, index=idx)
-        return None if choice == none_opt else choice
-
-    with st.sidebar.expander("Column Mapping (AppSheet)", expanded=False):
-        time_col = _pick("RSVP Time column", ("time", "date", "created", "submit"))
-        name_col = _pick("Guest Name column", ("name", "guest", "invited", "full"))
-        attending_col = _pick(
-            "Attending column",
-            ("rsvp", "status", "attend", "response", "going", "guests", "count"),
-        )
+    time_col = _auto_detect_column(cols, ("time", "date", "created", "submit"))
+    name_col = _auto_detect_column(cols, ("name", "guest", "invited", "full"))
+    attending_col = _auto_detect_column(
+        cols,
+        ("rsvp", "status", "attend", "response", "going", "guests", "count"),
+    )
 
     work_df = pd.DataFrame()
     work_df["RSVP Time"] = df[time_col].astype(str) if time_col else ""
@@ -283,22 +186,17 @@ def render_dashboard(cfg: dict) -> None:
             else:
                 st.info("Waiting for valid timestamps to plot RSVPs over time.")
         else:
-            st.info("Select an RSVP Time column in the sidebar to plot RSVPs over time.")
+            st.info("No RSVP Time column detected to plot RSVPs over time.")
 
 
 def main() -> None:
     st.title("💌 RSVP Dashboard")
 
-    cfg = render_sidebar()
+    @st.fragment(run_every=60)
+    def _live_panel() -> None:
+        render_dashboard()
 
-    if cfg["auto_refresh"]:
-        @st.fragment(run_every=cfg["refresh_seconds"])
-        def _live_panel() -> None:
-            render_dashboard(cfg)
-
-        _live_panel()
-    else:
-        render_dashboard(cfg)
+    _live_panel()
 
 
 if __name__ == "__main__":
