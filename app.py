@@ -201,6 +201,33 @@ def render_dashboard(cfg: dict) -> None:
     else:
         work_df["Attending"] = "Not Attending"
 
+    # --- Guest Explorer & Export ---
+    st.subheader("Guest List")
+    f1, f2 = st.columns([2, 1])
+    search_query = f1.text_input("Search guest name", placeholder="Filter by guest name...")
+    status_filter = f2.multiselect(
+        "Filter by Attending",
+        options=["Attending", "Not Attending"],
+        default=["Attending", "Not Attending"],
+    )
+
+    display_df = work_df[work_df["Attending"].isin(status_filter)]
+    if search_query.strip():
+        q = search_query.strip().lower()
+        display_df = display_df[display_df["Guest Name"].str.lower().str.contains(q, na=False)]
+
+    st.dataframe(display_df, use_container_width=True, hide_index=True)
+
+    csv_bytes = display_df.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        label="⬇️ Download Filtered RSVPs (CSV)",
+        data=csv_bytes,
+        file_name="rsvp_filtered.csv",
+        mime="text/csv",
+    )
+
+    st.divider()
+
     # --- KPI Row ---
     total_responses = len(work_df)
     attending_count = int((work_df["Attending"] == "Attending").sum())
@@ -259,33 +286,6 @@ def render_dashboard(cfg: dict) -> None:
                 st.info("Waiting for valid timestamps to plot RSVPs over time.")
         else:
             st.info("Select an RSVP Time column in the sidebar to plot RSVPs over time.")
-
-    st.divider()
-
-    # --- Guest Explorer & Export ---
-    st.subheader("Guest List")
-    f1, f2 = st.columns([2, 1])
-    search_query = f1.text_input("Search guest name", placeholder="Filter by guest name...")
-    status_filter = f2.multiselect(
-        "Filter by Attending",
-        options=["Attending", "Not Attending"],
-        default=["Attending", "Not Attending"],
-    )
-
-    display_df = work_df[work_df["Attending"].isin(status_filter)]
-    if search_query.strip():
-        q = search_query.strip().lower()
-        display_df = display_df[display_df["Guest Name"].str.lower().str.contains(q, na=False)]
-
-    st.dataframe(display_df, use_container_width=True, hide_index=True)
-
-    csv_bytes = display_df.to_csv(index=False).encode("utf-8")
-    st.download_button(
-        label="⬇️ Download Filtered RSVPs (CSV)",
-        data=csv_bytes,
-        file_name="rsvp_filtered.csv",
-        mime="text/csv",
-    )
 
 
 def main() -> None:
