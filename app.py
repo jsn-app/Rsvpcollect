@@ -17,7 +17,7 @@ from gsheets_client import (
 )
 
 st.set_page_config(
-    page_title="E-Invite RSVP Dashboard",
+    page_title="RSVP Dashboard",
     page_icon="💌",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -289,8 +289,7 @@ def render_dashboard(cfg: dict) -> None:
 
 
 def main() -> None:
-    st.title("💌 E-Invite RSVP Live Dashboard")
-    st.markdown("Automatically synced from **AppSheet → Google Sheets → Streamlit**.")
+    st.title("💌 RSVP Dashboard")
 
     cfg = render_sidebar()
 
